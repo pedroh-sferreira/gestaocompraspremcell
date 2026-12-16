@@ -221,13 +221,14 @@
   /* ---------- GRID ---------- */
   const colsBase = [
     { field: 'id', headerName: 'ID', minWidth: 120, hide: true },
-    { field: 'du', headerName: 'DU', minWidth: 150, cellStyle: { fontFamily: 'var(--font-mono)' } },
-    { field: 'site', headerName: 'Site', minWidth: 160 },
+    { field: 'du', headerName: 'DU', minWidth: 150, pinned: 'left', cellStyle: { fontFamily: 'var(--font-mono)' } },
+    { field: 'site', headerName: 'Site', minWidth: 160, pinned: 'left' },
     { field: 'equipe', headerName: 'Equipe', minWidth: 160 },
     { field: 'solicitadoPor', headerName: 'Solicitado por', minWidth: 170 },
     {
-      field: 'tipo', headerName: 'Tipo', width: 130,
+      field: 'tipo', headerName: 'Tipo', width: 130, pinned: 'left',
       cellRenderer: (p) => {
+        if (p.node.group && !p.value) return '';
         const t = tipoInfo(p.value);
         return `<span class="badge ${t.cls}">${esc(t.label)}</span>`;
       }
@@ -239,17 +240,28 @@
     { field: 'enderecoEntrega', headerName: 'Endereço de entrega', minWidth: 220, valueFormatter: dash },
     { field: 'responsavelRecebimento', headerName: 'Responsável pelo recebimento', minWidth: 220, valueFormatter: dash },
     { field: 'observacao', headerName: 'Observação', minWidth: 220, valueFormatter: dash },
-    { field: 'status', headerName: 'Status', width: 130, valueFormatter: dash }
+    {
+      field: 'status', headerName: 'Status', width: 130,
+      cellRenderer: (p) => {
+        if (p.node.group && !p.value) return '';
+        const s = String(p.value || '').toUpperCase();
+        if (!s) return '—';
+        const cls = s.startsWith('RESOLVID') || s.startsWith('FINALIZAD') ? 'b-ok'
+          : s.startsWith('PENDENT') ? 'b-warn'
+          : s.startsWith('CANCEL') ? 'b-danger' : 'b-info';
+        return `<span class="badge ${cls}">${esc(s)}</span>`;
+      }
+    }
   ];
 
   // Coluna "Ações": botões de alteração só para quem pode editar
   const colAcoes = (id, width, acoes) => ({
     colId: 'acoes-' + id, headerName: 'Ações', width, minWidth: width, pinned: 'right',
-    sortable: false, filter: false, floatingFilter: false, suppressAutoSize: true,
+    sortable: false, filter: false, floatingFilter: false, suppressAutoSize: true, enableRowGroup: false,
     cellRenderer: (p) => {
       const box = document.createElement('span');
       box.style.cssText = 'display:inline-flex;gap:6px;align-items:center';
-      const botoes = podeEditar() ? acoes : [];
+      const botoes = podeEditar() && p.data ? acoes : [];
       botoes.forEach(([rotulo, abrir]) => {
         const b = document.createElement('button');
         b.type = 'button';
@@ -272,7 +284,7 @@
     ...colsBase,
     { field: 'valor', headerName: 'Valor', width: 140, type: 'rightAligned', valueFormatter: (p) => fmtBRL(p.value) },
     { field: 'valorExtra', headerName: 'Valor extra', width: 140, type: 'rightAligned', valueFormatter: (p) => fmtBRL(p.value) },
-    { colId: 'valorTotal', headerName: 'Valor total', width: 140, type: 'rightAligned', valueGetter: (p) => valorTotal(p.data), valueFormatter: (p) => fmtBRL(p.value) },
+    { colId: 'valorTotal', headerName: 'Valor total', width: 140, type: 'rightAligned', valueGetter: (p) => p.data ? valorTotal(p.data) : undefined, valueFormatter: (p) => fmtBRL(p.value) },
     { field: 'dataEntregaReal', headerName: 'Entrega real', width: 140, valueFormatter: (p) => fmtDate(p.value) },
     { field: 'dataDevolucaoPrevista', headerName: 'Devolução prevista', width: 170, valueFormatter: (p) => fmtDate(p.value) },
     { field: 'dataDevolucaoReal', headerName: 'Devolução real', width: 160, valueFormatter: (p) => fmtDate(p.value) },
@@ -313,7 +325,7 @@
     // Map valor -> quantidade de linhas
     valores() {
       const mapa = new Map();
-      this.params.api.forEachNode(n => { const t = this.texto(n.data); mapa.set(t, (mapa.get(t) || 0) + 1); });
+      this.params.api.forEachLeafNode(n => { const t = this.texto(n.data); mapa.set(t, (mapa.get(t) || 0) + 1); });
       return new Map([...mapa].sort((a, b) => a[0].localeCompare(b[0], 'pt-BR', { numeric: true })));
     }
     visiveis() {
@@ -390,8 +402,12 @@
       };
       return {
         ...c,
+        // Linhas de grupo (agrupamento) não têm dado próprio: ficam vazias, exceto a chave do grupo
+        valueFormatter: c.valueFormatter
+          ? (p) => (p.node && p.node.group && (p.value === null || p.value === undefined) ? '' : c.valueFormatter(p))
+          : undefined,
         filter: FiltroLista, filterParams: { texto },
-        editable: true, cellEditor: CopiarCelula, cellEditorParams: { texto },
+        editable: (p) => !p.node.group, cellEditor: CopiarCelula, cellEditorParams: { texto },
         valueSetter: () => false, // proteção: a célula nunca é alterada
         suppressKeyboardEvent: (p) => !p.editing && ['Delete', 'Backspace'].includes(p.event.key)
       };
@@ -399,15 +415,37 @@
   }
 
   function initGrid() {
+    // Chave do AG Grid Enterprise (opcional): sem ela o grid funciona, mas mostra marca d'água
+    const licenca = window.FROTA_SUPABASE && window.FROTA_SUPABASE.agGridLicense;
+    if (licenca && agGrid.LicenseManager) agGrid.LicenseManager.setLicenseKey(licenca);
     gridApi = agGrid.createGrid($('grid'), {
       columnDefs: prepararFiltros(colsPendentes),
       rowData: [],
-      defaultColDef: { sortable: true, resizable: true, minWidth: 90, maxWidth: 380, wrapHeaderText: false, filter: true, floatingFilter: false },
+      theme: 'legacy', // usa ag-theme-quartz + variáveis --ag-* do style.css (modo claro/escuro)
+      defaultColDef: { sortable: true, resizable: true, minWidth: 90, maxWidth: 380, wrapHeaderText: false, filter: true, floatingFilter: false, enableRowGroup: true },
+      // Layout compacto, colunas fixas, agrupamento por arrastar e paginação
+      rowHeight: 25,
+      headerHeight: 25,
+      rowGroupPanelShow: 'always',
+      groupDisplayType: 'singleColumn',
+      autoGroupColumnDef: { headerName: 'Grupo', minWidth: 200, pinned: 'left' },
+      pagination: true,
+      paginationPageSize: 50,
+      paginationPageSizeSelector: [20, 50, 100, 200],
       localeText: {
         filterOoo: 'Filtrar...', contains: 'Contém', notContains: 'Não contém', equals: 'Igual', notEqual: 'Diferente',
         startsWith: 'Começa com', endsWith: 'Termina com', blank: 'Vazio', notBlank: 'Não vazio',
         lessThan: 'Menor que', greaterThan: 'Maior que', lessThanOrEqual: 'Menor ou igual',
-        greaterThanOrEqual: 'Maior ou igual', inRange: 'Entre', andCondition: 'E', orCondition: 'OU'
+        greaterThanOrEqual: 'Maior ou igual', inRange: 'Entre', andCondition: 'E', orCondition: 'OU',
+        rowGroupColumnsEmptyMessage: 'Arraste colunas aqui para agrupar', groups: 'Grupos', group: 'Grupo',
+        page: 'Página', of: 'de', to: 'a', more: 'mais', pageSizeSelectorLabel: 'Linhas por página:',
+        firstPage: 'Primeira página', lastPage: 'Última página', nextPage: 'Próxima página', previousPage: 'Página anterior',
+        pinColumn: 'Fixar coluna', pinLeft: 'Fixar à esquerda', pinRight: 'Fixar à direita', noPin: 'Não fixar',
+        autosizeThisColumn: 'Ajustar esta coluna', autosizeAllColumns: 'Ajustar todas as colunas',
+        groupBy: 'Agrupar por', ungroupBy: 'Desagrupar por', resetColumns: 'Restaurar colunas',
+        sortAscending: 'Ordenar crescente', sortDescending: 'Ordenar decrescente', sortUnSort: 'Remover ordenação',
+        columnFilter: 'Filtro da coluna', columnChooser: 'Escolher colunas', chooseColumns: 'Escolher colunas',
+        copy: 'Copiar', copyWithHeaders: 'Copiar com cabeçalhos', export: 'Exportar', noRowsToShow: 'Nenhum registro', loadingOoo: 'Carregando...'
       },
       // Duplo clique entra na célula para copiar; arrastar o mouse também seleciona o texto
       enableCellTextSelection: true,
@@ -423,7 +461,9 @@
 
   function updateCount() {
     if (!gridApi) return;
-    setText('countInfo', `${gridApi.getDisplayedRowCount()} de ${currentRows().length} solicitações`);
+    let visiveis = 0;
+    gridApi.forEachNodeAfterFilter(n => { if (!n.group) visiveis++; });
+    setText('countInfo', `${visiveis} de ${currentRows().length} solicitações`);
   }
 
   function renderStats() {
@@ -434,15 +474,10 @@
       ['Andaime', count('ANDAIME')], ['Metálico', count('METALICO')],
       ['4x4', count('QUATRO_X_QUATRO')], ['Guindaste', count('GUINDASTE')]
     ];
-    if (tab === 'resolvidas') {
-      const total = list.reduce((acc, r) => acc + valorTotal(r), 0);
-      cards.push(['Valor total', fmtBRL(total)]);
-    }
     const stats = $('stats');
     if (stats) {
-      garantirEstilo();
       stats.innerHTML = cards.map(([l, v]) =>
-        `<div class="stat-card${l === 'Valor total' ? ' stat-money' : ''}"><div class="stat-value">${esc(v)}</div><div class="stat-label">${esc(l)}</div></div>`).join('');
+        `<div class="stat-card"><div class="stat-value">${esc(v)}</div><div class="stat-label">${esc(l)}</div></div>`).join('');
     }
     setText('cntRes', resolvidas.length);
   }
